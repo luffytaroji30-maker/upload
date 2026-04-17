@@ -97,61 +97,62 @@ def _mkdir_p(sftp, remote_dir):
 
 
 def main():
+    VOLUME_DIR = "/data"
+    local_archive = os.path.join(VOLUME_DIR, "archive.tar.gz")
+    extract_dir = os.path.join(VOLUME_DIR, "extracted")
+    os.makedirs(extract_dir, exist_ok=True)
+
     print("=" * 60)
     print("SFTP Archive Download -> Extract -> Upload")
     print("=" * 60)
     print(f"Host: {SFTP_HOST}:{SFTP_PORT}")
     print(f"Archive: {ARCHIVE_PATH}")
     print(f"Upload to: {UPLOAD_BASE}")
+    print(f"Volume: {VOLUME_DIR}")
     print()
 
-    workdir = tempfile.mkdtemp(prefix="sftp_archive_")
-    local_archive = os.path.join(workdir, "archive.tar.gz")
-    extract_dir = os.path.join(workdir, "extracted")
-    os.makedirs(extract_dir, exist_ok=True)
-
-    try:
-        # Step 1: Download
-        print("[1/3] Connecting and downloading archive...")
+    # Step 1: Download (skip if already downloaded)
+    if os.path.exists(local_archive):
+        size = os.path.getsize(local_archive)
+        print(f"[1/3] Archive already exists on volume ({size / (1024**3):.2f} GB), skipping download.")
+    else:
+        print("[1/3] Connecting and downloading archive to volume...")
         sftp, transport = get_sftp_client()
         download_archive(sftp, local_archive)
         sftp.close()
         transport.close()
 
-        # Step 2: Extract
+    # Step 2: Extract (skip if already extracted)
+    if os.listdir(extract_dir):
+        top_items = os.listdir(extract_dir)
+        print(f"[2/3] Already extracted on volume ({len(top_items)} top-level items), skipping extraction.")
+    else:
         print(f"\n[2/3] Extracting archive...")
         extract_archive(local_archive, extract_dir)
+        print("Extraction complete.")
 
-        # Free disk space by removing the archive after extraction
-        os.remove(local_archive)
-        print("Removed local archive to free disk space.")
+    # List what was extracted
+    top_items = os.listdir(extract_dir)
+    print(f"Extracted {len(top_items)} top-level items: {top_items[:10]}{'...' if len(top_items) > 10 else ''}")
 
-        # List what was extracted
-        top_items = os.listdir(extract_dir)
-        print(f"Extracted {len(top_items)} top-level items: {top_items[:10]}{'...' if len(top_items) > 10 else ''}")
+    # Step 3: Upload
+    print(f"\n[3/3] Uploading extracted files to {UPLOAD_BASE}...")
+    sftp, transport = get_sftp_client()
+    count = upload_recursive(sftp, extract_dir, UPLOAD_BASE)
+    print(f"\nUpload complete! {count} files uploaded.")
 
-        # Step 3: Upload
-        print(f"\n[3/3] Uploading extracted files to {UPLOAD_BASE}...")
-        sftp, transport = get_sftp_client()
-        count = upload_recursive(sftp, extract_dir, UPLOAD_BASE)
-        print(f"\nUpload complete! {count} files uploaded.")
+    # Optional: delete archive from SFTP
+    if DELETE_ARCHIVE:
+        print(f"Deleting remote archive: {ARCHIVE_PATH}")
+        sftp.remove(ARCHIVE_PATH)
 
-        # Optional: delete archive from SFTP
-        if DELETE_ARCHIVE:
-            print(f"Deleting remote archive: {ARCHIVE_PATH}")
-            sftp.remove(ARCHIVE_PATH)
+    sftp.close()
+    transport.close()
 
-        sftp.close()
-        transport.close()
-
-        print("\n" + "=" * 60)
-        print("ALL DONE!")
-        print("=" * 60)
-
-    finally:
-        # Clean up temp directory
-        shutil.rmtree(workdir, ignore_errors=True)
-        print("Cleaned up temporary files.")
+    print("\n" + "=" * 60)
+    print("ALL DONE!")
+    print("Files persist on volume at /data — restart to retry upload without re-downloading.")
+    print("=" * 60)
 
 
 if __name__ == "__main__":
